@@ -140,7 +140,7 @@ def train(cfg, root):
 
 
 def main(argv=None):
-    cfg, root = parse_experiment('Train a fresh single-GPU GPT-2 baseline experiment.', argv)
+    cfg, root = parse_experiment('Train a fresh single-GPU GPT-2 baseline experiment.', argv, require_seed=True)
     train(cfg, root)
 
 

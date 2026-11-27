@@ -73,11 +73,13 @@ def require_fresh_run(results: Path, logs: Path) -> None:
 TEMPLATE_COMMIT = "127d0a55def41e878afcfbd7dd85eb6732c2abdf"
 
 
-def load_experiment(path):
+def load_experiment(path, *, seed=None):
     path = Path(path).expanduser()
     if not path.is_absolute():
         path = PROJECT_ROOT / path
     cfg = yaml.safe_load(path.read_text(encoding="utf-8"))
+    if seed is not None:
+        cfg["training"]["seed"] = seed
     cfg.setdefault("attention_backend", "sdpa")
     validate_attention(cfg["attention_backend"], cfg["model"]["attn_pdrop"])
     root = PROJECT_ROOT
@@ -85,10 +87,13 @@ def load_experiment(path):
     return cfg, root
 
 
-def parse_experiment(description, argv=None):
+def parse_experiment(description, argv=None, *, require_seed=False):
     parser = argparse.ArgumentParser(description=description)
     parser.add_argument("--config", required=True, help="Experiment config, relative to models/gpt2/baseline")
-    return load_experiment(parser.parse_args(argv).config)
+    if require_seed:
+        parser.add_argument("--seed", type=int, choices=(42, 43, 44), required=True, help="Training seed")
+    args = parser.parse_args(argv)
+    return load_experiment(args.config, seed=getattr(args, "seed", None))
 
 
 @dataclass(frozen=True)

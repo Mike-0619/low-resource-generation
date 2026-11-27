@@ -66,13 +66,13 @@ sys.exit(int(os.environ.get('FIXTURE_EXIT','0')))
         self.uv.chmod(0o700)
         self.env = {'HOME':str(self.home), 'PATH':str(self.uv.parent)+':'+os.defpath}
 
-    def execute(self, relative, extra=None, spooled=False, code=0, cwd=None):
+    def execute(self, relative, extra=None, spooled=False, code=0, cwd=None, args=()):
         script = self.root / relative
         if spooled:
             copied = self.temp / 'slurm_script'
             shutil.copyfile(script, copied)
             script = copied
-        result = subprocess.run(['bash', str(script)],
+        result = subprocess.run(['bash', str(script), *args],
             cwd=cwd or self.root, env={**self.env, **(extra or {})}, capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, code, result.stderr)
         for secret in ['DOTENV_FIXTURE_MARKER', 'EXPORTED_FIXTURE_MARKER']:
@@ -121,14 +121,30 @@ sys.exit(int(os.environ.get('FIXTURE_EXIT','0')))
         for relative, expected in EXPECTED.items():
             for spooled in [False, True]:
                 with self.subTest(script=relative, spooled=spooled):
-                    records = self.execute(relative, spooled=spooled)
+                    args = ['42'] if relative.endswith('/train.slurm') else []
+                    flags = ['--seed', *args] if args else []
+                    records = self.execute(relative, spooled=spooled, args=args)
                     self.assertEqual([r['args'] for r in records],
-                                     [['run','--active','--no-sync'] + command for command in expected['commands']])
+                                     [['run','--active','--no-sync'] + command + flags for command in expected['commands']])
                     for record in records:
                         self.assertEqual(record['cwd'],str(self.root / 'models/gpt2/baseline'))
                         self.assertEqual(record['venv'],str(self.root / '.venv'))
                         self.assertEqual(record['task_env'],expected['exports'])
                         self.assertTrue(record['api'])
+
+    def test_seed_forwarding(self):
+        for job, expected in EXPECTED.items():
+            if not job.endswith("/train.slurm"):
+                continue
+            for seed in ("42", "43", "44", "043", "45", "abc"):
+                with self.subTest(job=job, seed=seed):
+                    record, = self.execute(job, args=[seed], spooled=True,
+                                           extra={"FIXTURE_EXIT": "23"}, code=23)
+                    self.assertEqual(record["args"], ["run", "--active", "--no-sync",
+                                     *expected["commands"][0], "--seed", seed])
+            for args in ([], ["43", "44"]):
+                with self.subTest(job=job, invalid_args=args):
+                    self.assertEqual(self.execute(job, args=args, code=2), [])
 
     def test_prepare_propagates_the_cleaning_exit_status(self):
         for relative, expected in EXPECTED.items():
@@ -209,7 +225,8 @@ sys.exit(int(os.environ.get('FIXTURE_EXIT','0')))
         for job in jobs:
             for spooled in (False, True):
                 with self.subTest(job=job, spooled=spooled):
-                    records = self.execute(job, extra={"FIXTURE_EXIT": "23"}, spooled=spooled, code=23)
+                    args = ["42"] if job.endswith("/train.slurm") else []
+                    records = self.execute(job, extra={"FIXTURE_EXIT": "23"}, spooled=spooled, code=23, args=args)
                     self.assertEqual(len(records), 1)
         self.activate.write_text('return 17\n')
         self.assertEqual(self.execute(jobs[0], code=17), [])

@@ -1,4 +1,5 @@
 """Training recipe, checkpoints, artifact protection and training jobs."""
+import io
 import json
 import os
 import tempfile
@@ -177,21 +178,43 @@ class TrainingTest(unittest.TestCase):
 
 
     def test_entrypoint_loads_config_and_dispatches(self):
-        for path in sorted((PROJECT_ROOT / "configs").glob("*/*.yaml")):
-            with self.subTest(config=path), patch.object(training, "train") as run:
-                training.main(["--config", str(path.relative_to(PROJECT_ROOT))])
-                run.assert_called_once()
-                cfg, root = run.call_args.args
-                self.assertEqual((cfg["dataset"]["language"], cfg["dataset"]["size"]), (path.parent.name, path.stem))
-                self.assertEqual(root, PROJECT_ROOT)
+        configs = sorted((PROJECT_ROOT / "configs").glob("*/*.yaml"))
+        self.assertEqual(len(configs), 6)
+        for path in configs:
+            language, size = path.parent.name, path.stem
+            for seed_arg in ("42", "43", "44", "043"):
+                seed = int(seed_arg)
+                args = ["--config", str(path.relative_to(PROJECT_ROOT)), "--seed", seed_arg]
+                with self.subTest(config=path, seed=seed_arg), patch.object(training, "train") as run:
+                    training.main(args)
+                    run.assert_called_once()
+                    cfg, root = run.call_args.args
+                    paths = utils.experiment_paths(cfg, root)
+                    self.assertEqual(root, PROJECT_ROOT)
+                    self.assertEqual(cfg["training"]["seed"], seed)
+                    self.assertEqual(paths.results, root / "results" / language / size / f"seed_{seed}")
+                    self.assertEqual(paths.cleaned, root / "data" / language / size / "cleaned")
+                    self.assertEqual(paths.tokenizer, root / "tokenizer" / language / size)
+                    cache = data_utils.token_cache_directory(root, cfg["dataset"]["language"], cfg["dataset"]["size"])
+                    if seed == 42:
+                        default_cache = cache
+                    else:
+                        self.assertEqual(cache, default_cache)
 
+    def test_training_cli_requires_supported_seed(self):
+        for args in ([], ["--seed", "41"], ["--seed", "45"], ["--seed", "abc"]):
+            with self.subTest(args=args), patch("sys.stderr", new_callable=io.StringIO) as error:
+                with self.assertRaises(SystemExit) as raised:
+                    training.main(["--config", "configs/English/10M.yaml", *args])
+                self.assertEqual(raised.exception.code, 2)
+                self.assertIn("--seed", error.getvalue())
 
     def test_training_records_accumulate_and_survive_interrupted_epoch(self):
         # Exercise the real training control flow with all GPU/model work mocked.
-        for interrupted in (False, True):
-            with self.subTest(interrupted=interrupted), tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
+        for seed, interrupted in ((42, False), (43, False), (44, False), (44, True)):
+            with self.subTest(seed=seed, interrupted=interrupted), tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
                 root = Path(tmp)
-                cfg, _ = utils.load_experiment('configs/English/10M.yaml')
+                cfg, _ = utils.load_experiment('configs/English/10M.yaml', seed=seed)
                 cfg['training']['epochs'] = 2
                 tokenizer = MagicMock()
                 tokenizer.__len__.return_value = cfg['model']['vocab_size']
@@ -225,7 +248,7 @@ class TrainingTest(unittest.TestCase):
                         training.train(cfg, root)
                 else:
                     training.train(cfg, root)
-                run = root / 'results/English/10M/seed_42'
+                run = root / f'results/English/10M/seed_{seed}'
                 records = run / 'records'
                 replacements['torch.cuda.manual_seed_all'].assert_called_once_with(cfg['training']['seed'])
                 replacements['initialize_model_and_optimizers'].assert_called_once_with(
@@ -241,7 +264,8 @@ class TrainingTest(unittest.TestCase):
                 if not interrupted:
                     summary = json.loads((records / 'run_summary.json').read_text())
                     self.assertEqual(summary['epochs'], 2)
-                    self.assertEqual(summary['final_model'], 'results/English/10M/seed_42/final')
+                    self.assertEqual(summary['seed'], seed)
+                    self.assertEqual(summary['final_model'], f'results/English/10M/seed_{seed}/final')
                 self.assertTrue(all(path.is_dir() for path in run.iterdir()))
                 self.assertFalse((root / 'logs').exists())
                 self.assertFalse(list(run.rglob('*.pth')))
