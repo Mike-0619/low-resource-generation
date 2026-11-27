@@ -64,12 +64,12 @@ class AttentionTest(unittest.TestCase):
         cfg["attention_backend"] = "flash_attention_3"
         with (
             tempfile.TemporaryDirectory() as tmp,
-            patch("src.training.train.AutoTokenizer.from_pretrained") as tokenizer,
+            patch("src.training.train.load_babylm_data") as load_data,
             patch("src.training.train.initialize_model_and_optimizers") as initialize,
         ):
             with self.assertRaisesRegex(ValueError, "dropout 0.0"):
                 training.train(cfg, Path(tmp))
-            tokenizer.assert_not_called()
+            load_data.assert_not_called()
             initialize.assert_not_called()
 
     def test_fa3_checks_local_package_hardware_and_actual_backend(self):

@@ -3,15 +3,12 @@
 import math
 import os
 import random
-from functools import partial
 
 import numpy as np
 import torch
 import torch.nn.functional as F
-from torch.utils.data import DataLoader
-from transformers import AutoTokenizer
 
-from ..data.data_utils import CachedBabyLMDataset, collate_batch, token_cache_directory
+from ..data.data_utils import load_babylm_data
 from ..models.attention import require_training_runtime
 from ..models.initialization import initialize_model_and_optimizers
 from .checkpoint import export_final, save_checkpoint
@@ -50,7 +47,7 @@ def compute_checkpoint_steps(epoch_steps, words_per_epoch, epochs):
 
 
 def train_epoch(
-    model, optimizer, scheduler, loader, *, epoch, steps_per_epoch, log_interval,
+    model, optimizer, scheduler, loader, *, epoch, epochs, steps_per_epoch, log_interval,
     gradient_clip_norm, milestones, checkpoint_dir,
 ):
     epoch_start = epoch * steps_per_epoch
@@ -72,10 +69,31 @@ def train_epoch(
         total_tokens += count
         global_step = epoch_start + index
         if index % log_interval == 0:
-            print(f"epoch={epoch + 1} step={index + 1}/{steps_per_epoch} loss={batch_loss:.6f}", flush=True)
+            print(f"Epoch {epoch + 1}/{epochs} step={index + 1}/{steps_per_epoch} loss={batch_loss:.6f}", flush=True)
         if global_step in milestones:
             save_checkpoint(checkpoint_dir / f"epoch_{milestones[global_step]}", model, optimizer, scheduler)
     return {"loss": total_loss / total_tokens}
+
+
+def full_train_loop(training, model, optimizer, scheduler, loader, run):
+    epochs = training["epochs"]
+    steps_per_epoch = len(loader)
+    log_interval = max(1, math.ceil(steps_per_epoch / 20))
+    milestones = compute_checkpoint_steps(steps_per_epoch, training["words_per_epoch"], epochs)
+    checkpoint_dir = run / "checkpoints"
+    history = []
+    for epoch in range(epochs):
+        torch.cuda.empty_cache()
+        metrics = train_epoch(
+            model, optimizer, scheduler, loader,
+            epoch=epoch, epochs=epochs, steps_per_epoch=steps_per_epoch,
+            log_interval=log_interval, gradient_clip_norm=training["gradient_clip_norm"],
+            milestones=milestones, checkpoint_dir=checkpoint_dir,
+        )
+        history.append({"epoch": epoch, **metrics})
+        write_json_atomic(run / "records" / "metrics.json", history)
+        save_checkpoint(checkpoint_dir / f"epoch_{epoch}", model, optimizer, scheduler)
+        print(f"Epoch {epoch + 1}/{epochs} train loss: {metrics['loss']}", flush=True)
 
 
 def train(cfg, root):
@@ -88,7 +106,6 @@ def train(cfg, root):
     paths = experiment_paths(cfg, root)
     run = paths.results
     records = run / "records"
-    checkpoint_dir = run / "checkpoints"
     require_fresh_run(run, paths.logs)
     random.seed(seed)
     np.random.seed(seed)
@@ -96,47 +113,42 @@ def train(cfg, root):
     torch.backends.cudnn.deterministic = True
     torch.backends.cudnn.benchmark = False
 
-    tokenizer = AutoTokenizer.from_pretrained(paths.tokenizer, local_files_only=True)
-    if len(tokenizer) != cfg["model"]["vocab_size"]:
-        raise ValueError("Tokenizer vocabulary does not match this experiment")
-    cache = token_cache_directory(root, cfg["dataset"]["language"], cfg["dataset"]["size"])
-    dataset = CachedBabyLMDataset(paths.cleaned, tokenizer, training["sequence_length"], cache)
-    print(f"Baseline token cache {dataset.cache_id}: {len(dataset)} samples", flush=True)
-    loader = DataLoader(dataset, batch_size=training["batch_size"], shuffle=True,
-                        collate_fn=partial(collate_batch, eos=tokenizer.eos_token_id))
+    tokenizer, loader = load_babylm_data(cfg, root, paths)
     steps_per_epoch = len(loader)
     epochs = training["epochs"]
-    log_interval = max(1, math.ceil(steps_per_epoch / 20))
     total_steps, warmup = schedule_steps(steps_per_epoch, epochs, training["warmup_fraction"])
     model, optimizer, scheduler, actual_backend = initialize_model_and_optimizers(
         cfg, backend=backend, total_steps=total_steps, warmup_steps=warmup,
     )
     runtime["actual_attention_backend"] = actual_backend
-    milestones = compute_checkpoint_steps(steps_per_epoch, training["words_per_epoch"], epochs)
     write_yaml_atomic(records / "config.yaml", {
-        **cfg, "steps_per_epoch": steps_per_epoch, "total_steps": total_steps, "warmup_steps": warmup,
-        "attention_backend": backend, "runtime": runtime,
+        **cfg,
+        "steps_per_epoch": steps_per_epoch,
+        "total_steps": total_steps,
+        "warmup_steps": warmup,
+        "attention_backend": backend,
+        "runtime": runtime,
         "template_commit": TEMPLATE_COMMIT,
-        "token_cache": {"id": dataset.cache_id, "samples": len(dataset)},
+        "token_cache": {
+            "id": loader.dataset.cache_id,
+            "samples": len(loader.dataset),
+        },
     }, exclusive=True)
-    history = []
-    for epoch in range(epochs):
-        torch.cuda.empty_cache()
-        metrics = train_epoch(
-            model, optimizer, scheduler, loader, epoch=epoch, steps_per_epoch=steps_per_epoch,
-            log_interval=log_interval, gradient_clip_norm=training["gradient_clip_norm"],
-            milestones=milestones, checkpoint_dir=checkpoint_dir,
-        )
-        history.append({"epoch": epoch, **metrics})
-        write_json_atomic(records / "metrics.json", history)
-        save_checkpoint(checkpoint_dir / f"epoch_{epoch}", model, optimizer, scheduler)
-        print(f"Epoch {epoch}; train loss: {metrics['loss']}", flush=True)
+
+    full_train_loop(training, model, optimizer, scheduler, loader, run)
+
     export_final(run / "final", model, tokenizer)
-    write_json_atomic(records / "run_summary.json", {"epochs": epochs, "optimizer_steps": total_steps,
-        "final_model": str((run / "final").relative_to(PROJECT_ROOT)), "seed": seed,
-        "attention_backend": actual_backend, "requested_attention_backend": backend,
-        "attention_dropout": cfg["model"]["attn_pdrop"], "runtime": runtime,
-        "protocol": cfg["protocol"]})
+    write_json_atomic(records / "run_summary.json", {
+        "seed": seed,
+        "epochs": epochs,
+        "optimizer_steps": total_steps,
+        "final_model": str((run / "final").relative_to(PROJECT_ROOT)),
+        "attention_backend": actual_backend,
+        "requested_attention_backend": backend,
+        "attention_dropout": cfg["model"]["attn_pdrop"],
+        "runtime": runtime,
+        "protocol": cfg["protocol"],
+    })
 
 
 def main(argv=None):

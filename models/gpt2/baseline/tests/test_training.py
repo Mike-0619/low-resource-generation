@@ -110,11 +110,11 @@ class TrainingTest(unittest.TestCase):
         with patch.dict(os.environ, WORLD_SIZE='1'), \
              patch('src.training.train.require_training_runtime', return_value={}), \
              patch('src.training.train.require_fresh_run', side_effect=FileExistsError('stop')) as guard, \
-             patch('src.training.train.AutoTokenizer.from_pretrained') as tokenizer:
+             patch('src.training.train.load_babylm_data') as load_data:
             with self.assertRaisesRegex(FileExistsError, 'stop'):
                 training.train(cfg, root)
             guard.assert_called_once_with(root / 'results/English/10M/seed_42', root / 'logs/English/10M/train')
-            tokenizer.assert_not_called()
+            load_data.assert_not_called()
 
     def test_checkpoint_roundtrip_and_overwrite_guard(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -217,10 +217,11 @@ class TrainingTest(unittest.TestCase):
                 cfg, _ = utils.load_experiment('configs/English/10M.yaml', seed=seed)
                 cfg['training']['epochs'] = 2
                 tokenizer = MagicMock()
-                tokenizer.__len__.return_value = cfg['model']['vocab_size']
                 batch = [MagicMock() for _ in range(3)]
                 batch[2].to.return_value.sum.side_effect = AssertionError("mask counted twice")
                 loader = MagicMock()
+                loader.dataset.cache_id = 'fixture-cache'
+                loader.dataset.__len__.return_value = 3
                 loader.__len__.return_value = 1
                 loader.__iter__.side_effect = [iter([batch]), RuntimeError('interrupted epoch') if interrupted else iter([batch])]
                 loss = MagicMock()
@@ -230,10 +231,7 @@ class TrainingTest(unittest.TestCase):
                     'PROJECT_ROOT': root,
                     'require_training_runtime': MagicMock(return_value={}),
                     'initialize_model_and_optimizers': MagicMock(return_value=(MagicMock(), MagicMock(), MagicMock(), 'sdpa')),
-                    'AutoTokenizer.from_pretrained': MagicMock(return_value=tokenizer),
-                    'token_cache_directory': MagicMock(return_value=root / 'token_cache'),
-                    'CachedBabyLMDataset': MagicMock(return_value=MagicMock(cache_id='fixture-cache')),
-                    'DataLoader': MagicMock(return_value=loader),
+                    'load_babylm_data': MagicMock(return_value=(tokenizer, loader)),
                     'masked_loss': MagicMock(return_value=(loss, torch.tensor(4))),
                     'torch.cuda.manual_seed_all': MagicMock(), 'torch.cuda.empty_cache': MagicMock(),
                     'torch.autocast': MagicMock(side_effect=lambda **kwargs: nullcontext()),
@@ -243,6 +241,7 @@ class TrainingTest(unittest.TestCase):
                 }
                 for name, replacement in replacements.items():
                     stack.enter_context(patch('src.training.train.' + name, replacement))
+                output = stack.enter_context(patch('sys.stdout', new_callable=io.StringIO))
                 if interrupted:
                     with self.assertRaisesRegex(RuntimeError, 'interrupted epoch'):
                         training.train(cfg, root)
@@ -255,13 +254,24 @@ class TrainingTest(unittest.TestCase):
                     cfg, backend='sdpa', total_steps=2, warmup_steps=0,
                 )
                 expected = [{'epoch': epoch, 'loss': 2.5} for epoch in range(1 if interrupted else 2)]
+                epoch_logs = []
+                for entry in expected:
+                    label = f"Epoch {entry['epoch'] + 1}/2"
+                    epoch_logs.extend([f"{label} step=1/1 loss=2.500000", f"{label} train loss: 2.5"])
+                self.assertEqual(output.getvalue().splitlines(), epoch_logs)
+                self.assertTrue((run / 'checkpoints/epoch_0').is_dir())
+                self.assertEqual((run / 'checkpoints/epoch_1').exists(), not interrupted)
                 self.assertEqual(loss.item.call_count, len(expected))
                 self.assertEqual(json.loads((records / 'metrics.json').read_text()), expected)
                 saved_cfg = yaml.safe_load((records / 'config.yaml').read_text())
+                self.assertEqual(saved_cfg['steps_per_epoch'], 1)
+                self.assertEqual(saved_cfg['total_steps'], 2)
                 self.assertEqual(saved_cfg['training'], cfg['training'])
-                self.assertEqual(saved_cfg['token_cache'], {'id': 'fixture-cache', 'samples': 0})
+                self.assertEqual(saved_cfg['token_cache'], {'id': 'fixture-cache', 'samples': 3})
                 self.assertEqual((records / 'run_summary.json').exists(), not interrupted)
                 if not interrupted:
+                    model = replacements['initialize_model_and_optimizers'].return_value[0]
+                    replacements['export_final'].assert_called_once_with(run / 'final', model, tokenizer)
                     summary = json.loads((records / 'run_summary.json').read_text())
                     self.assertEqual(summary['epochs'], 2)
                     self.assertEqual(summary['seed'], seed)

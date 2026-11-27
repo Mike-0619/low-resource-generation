@@ -11,6 +11,7 @@ from transformers import PreTrainedTokenizerFast
 
 from src.data import data_utils
 from src.data.train_tokenizer import tokenizer_backend, tokenizer_trainer
+from src.training.utils import experiment_paths, load_experiment
 
 
 class DataUtilsTest(unittest.TestCase):
@@ -76,6 +77,37 @@ class DataUtilsTest(unittest.TestCase):
             pad_token="<pad>",
         )
         self.assertNotEqual(self.build().cache_id, updated.cache_id)
+
+    def test_load_babylm_data_batches_two_sources_from_the_condition_cache(self):
+        cfg, _ = load_experiment("configs/English/10M.yaml")
+        cfg["model"]["vocab_size"] = len(self.tokenizer)
+        cfg["training"].update(batch_size=2, sequence_length=64)
+        root = self.root / "project/models/gpt2/baseline"
+        paths = experiment_paths(cfg, root)
+        paths.cleaned.mkdir(parents=True)
+        self.tokenizer.save_pretrained(paths.tokenizer)
+        texts = ["A", "A test. German: Straße."]
+        samples = []
+        for index, text in enumerate(texts):
+            (paths.cleaned / f"{index}.train.txt").write_text(text, encoding="utf-8")
+            ids = self.tokenizer(text, add_special_tokens=False)["input_ids"]
+            samples.append(torch.tensor([self.tokenizer.bos_token_id, *ids, self.tokenizer.eos_token_id]))
+
+        with patch.dict(os.environ, XDG_CACHE_HOME=str(self.cache)):
+            tokenizer, loader = data_utils.load_babylm_data(cfg, root, paths)
+            cache = data_utils.token_cache_directory(root, "English", "10M")
+        self.assertEqual(tokenizer.get_vocab(), self.tokenizer.get_vocab())
+        self.assertEqual(len(loader.dataset), 2)
+        self.assertEqual(len(loader), 1)
+        metadata = json.loads((cache / loader.dataset.cache_id / "metadata.json").read_text())
+        self.assertEqual(metadata["samples"], len(loader.dataset))
+
+        inputs, targets, mask = next(iter(loader))
+        # Restore shortest-first order after the training sampler shuffles the sources.
+        order = mask.sum(dim=1).argsort()
+        expected = data_utils.collate_batch(samples, eos=tokenizer.eos_token_id)
+        for actual, reference in zip((inputs, targets, mask), expected):
+            torch.testing.assert_close(actual[order], reference)
 
     def test_interrupted_build_is_not_published(self):
         (self.data / "a.train.txt").write_text("First! \nNext.", encoding="utf-8")

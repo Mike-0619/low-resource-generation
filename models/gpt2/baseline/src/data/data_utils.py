@@ -5,13 +5,15 @@ import os
 import re
 from collections.abc import Iterator
 from fcntl import LOCK_EX, flock
+from functools import partial
 from importlib.metadata import version
 from pathlib import Path
 
 import numpy as np
 import torch
 from torch.nn.utils.rnn import pad_sequence
-from torch.utils.data import Dataset
+from torch.utils.data import DataLoader, Dataset
+from transformers import AutoTokenizer
 
 from ..corpora.corpus_common import checksum
 from .train_tokenizer import SPECIAL_TOKEN_IDS, tokenizer_backend
@@ -198,3 +200,21 @@ def collate_batch(batch, eos):
     mask = inputs != eos
     mask[:, 0] = True
     return inputs, targets, mask
+
+
+def load_babylm_data(cfg, root, paths):
+    training = cfg["training"]
+    tokenizer = AutoTokenizer.from_pretrained(paths.tokenizer, local_files_only=True)
+    if len(tokenizer) != cfg["model"]["vocab_size"]:
+        raise ValueError("Tokenizer vocabulary does not match this experiment")
+
+    cache = token_cache_directory(root, cfg["dataset"]["language"], cfg["dataset"]["size"])
+    dataset = CachedBabyLMDataset(paths.cleaned, tokenizer, training["sequence_length"], cache)
+    print(f"Baseline token cache {dataset.cache_id}: {len(dataset)} samples", flush=True)
+    loader = DataLoader(
+        dataset,
+        batch_size=training["batch_size"],
+        shuffle=True,
+        collate_fn=partial(collate_batch, eos=tokenizer.eos_token_id),
+    )
+    return tokenizer, loader
