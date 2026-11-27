@@ -52,27 +52,32 @@ English 10M lands in `$CORPUS_ROOT/babylm-2026/English/10M/`. The example
 defaults `CORPUS_ROOT` to `$HOME/Corpora/`. Override it with the directory
 containing `babylm-2026/` when raw inputs are stored elsewhere; raw corpora are
 stored separately from caches.
-[Corpus options and access requirements](models/gpt2/baseline/README.md#prepare-raw-corpora)
+[Corpus options and access requirements](models/gpt2/baseline/README.md#prepare-the-data)
 
 ## Running and submission
 
-For English 10M, stay in `models/gpt2/baseline/`. Follow [Clean and tokenize](models/gpt2/baseline/README.md#clean-and-tokenize), then [Train a model](models/gpt2/baseline/README.md#train-a-model). All three commands use `configs/English/10M.yaml`.
+For a direct run, follow the baseline instructions to [prepare the data](models/gpt2/baseline/README.md#prepare-the-data) and [train the model](models/gpt2/baseline/README.md#train).
 
-Create the matching log directory and submit from the repository root.
+For Slurm, prepare the raw English 10M corpus first. Then, from the repository root,
+submit cleaning, tokenizer training and model training (seed 42). Each stage
+starts after the previous job succeeds.
 Slurm scripts load the root `.env` and `.venv`. They specify CPU, memory, time
 and GPU count; supply your site's partition and optional QoS on the command line.
 Replace `YOUR_CPU_PARTITION` and `YOUR_GPU_PARTITION` in the examples below.
 
 ```bash
-sbatch --partition=YOUR_CPU_PARTITION models/gpt2/baseline/scripts/English/10M/prepare.slurm
-sbatch --partition=YOUR_GPU_PARTITION --gres=gpu:1 models/gpt2/baseline/scripts/English/10M/train.slurm
+job_dir=models/gpt2/baseline/scripts/English/10M
+mkdir -p models/gpt2/baseline/logs/English/10M/{prepare,tokenizer,train}
+prepare_job=$(sbatch --parsable --partition=YOUR_CPU_PARTITION "$job_dir/prepare.slurm") &&
+tokenizer_job=$(sbatch --parsable --partition=YOUR_CPU_PARTITION --dependency="afterok:${prepare_job%%;*}" "$job_dir/tokenizer.slurm") &&
+sbatch --partition=YOUR_GPU_PARTITION --gres=gpu:1 --dependency="afterok:${tokenizer_job%%;*}" "$job_dir/train.slurm" 42
 ```
 
 Add `--qos=YOUR_QOS` when required. If the site requires a GPU type, override
 `--gres`, for example `--gres=gpu:TYPE:1`. Command-line options override the
 script's defaults; shell variables are not expanded inside `#SBATCH` directives.
 See the [Slurm documentation](https://slurm.schedmd.com/sbatch.html).
-[Baseline Slurm guide](models/gpt2/baseline/README.md#run-with-slurm) ·
+[Baseline Slurm guide](models/gpt2/baseline/README.md#train) ·
 [Ablation Slurm guide](models/gpt2/ablation/README.md#run-with-slurm)
 
 ## API configuration

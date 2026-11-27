@@ -6,7 +6,7 @@ generated paraphrases with SacreBLEU, ParaPLUIE and an optional local Qwen judge
 ## Setup
 
 Complete the [project setup](../../README.md#setup) and export the English
-GPT-2 models for the selected sizes. [Baseline training](../../models/gpt2/baseline/README.md#train-a-model)
+GPT-2 models for the selected sizes. [Baseline training](../../models/gpt2/baseline/README.md#train)
 
 ## Run with Slurm
 
