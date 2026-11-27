@@ -32,12 +32,13 @@ source .venv/bin/activate
 In a new Bash shell, reload `.env` with `source .env` and activate `.venv`.
 Merge future template changes into an existing `.env`; do not replace its credentials.
 
-The example is a standalone Bash configuration. `XDG_CACHE_HOME` defaults to
-`$HOME/.cache`; Hugging Face uses its `huggingface/` subdirectory and uv uses
-`uv/`. Set `HF_HOME`, `HF_DATASETS_CACHE` or `UV_CACHE_DIR` to override them.
-Nonempty exported values take precedence; empty values use defaults.
-Existing local `.env` settings are preserved, including any shared cache setup.
-Python bytecode is disabled by default. Git ignores local `.env` files.
+The Bash template defaults `XDG_CACHE_HOME` to `.cache/` beside the project's
+`.env`, even when sourced from another directory. Hugging Face uses
+`.cache/huggingface/`, datasets use its `datasets/` subdirectory, and uv uses
+`.cache/uv/`. To use shared storage, set `XDG_CACHE_HOME` before sourcing the
+template or keep your existing cluster `.env`. Nonempty `HF_HOME`,
+`HF_DATASETS_CACHE` and `UV_CACHE_DIR` overrides take precedence.
+Git ignores the root `.cache/` and local `.env`. Python bytecode is disabled by default.
 
 ## GPT-2 data
 

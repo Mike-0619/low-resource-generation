@@ -1,3 +1,6 @@
 # Local environment
 .venv/
 .env
+
+# Project cache
+/.cache/

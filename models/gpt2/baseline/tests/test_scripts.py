@@ -37,7 +37,7 @@ class ScriptTests(unittest.TestCase):
         self.workspace = self.temp / 'workspace with spaces'
         self.root = self.workspace / 'Projects/project with spaces'
         self.home = self.temp / 'home with spaces'
-        self.cache = self.home / '.cache'
+        self.cache = self.root / '.cache'
         self.default_datasets = self.cache / 'huggingface/datasets'
         for directory in ['.venv/bin', 'fixture-bin', 'models/gpt2/baseline']:
             (self.root / directory).mkdir(parents=True, exist_ok=True)
